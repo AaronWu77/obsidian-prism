@@ -392,6 +392,7 @@ function createPulseMockEnv({ cascadeId = '11111111-2222-4333-8444-555555555555'
     devicePixelRatio: 1,
     __agPulseRuntimeVersion: 'pulse-runtime-v083-intact',
     __agVialCore: vialCore,
+    __agPrismCapsuleSkin: require('../vendor/pulse-dashboard/capsule-skin.js'),
     location: { pathname: `/c/${cascadeId}` },
     setScheme(s) {
       schemeOverride = s;
@@ -2096,5 +2097,54 @@ test('Turkish (tr / tr-TR) 9th locale in pulse-vial-bridge: full 19-row coverage
   } finally {
     bridge.destroy();
     if (prevDoc !== undefined) globalThis.document = prevDoc;
+  }
+});
+
+test('BTW focus transfers the live vial and retains the main pane snapshot until teardown', async () => {
+  const { win, doc, cascadeWrap, getPulseHost, buildPulseStatusBar } = createPulseMockEnv();
+  const main = getPulseHost();
+  const panel = doc.createElement('section');
+  panel.setAttribute('data-testid', 'side-question-panel');
+  const editor = doc.createElement('textarea');
+  const side = buildPulseStatusBar();
+  side.removeAttribute('id');
+  side.setAttribute('data-ag-pulse-bar', 'true');
+  panel.appendChild(editor);
+  panel.appendChild(side);
+  cascadeWrap.appendChild(panel);
+  const skin = host => host.shadowRoot.querySelector('style[data-pv-static="1"]');
+  const inst = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false });
+  try {
+    await inst.sync();
+    win.__agPulseExternalBridge({ event: 'render', host: main, data: { speed: { context: { usedFraction: .81 } } } });
+    doc.dispatchDocEvent({ type: 'focusin', target: editor });
+    await inst.sync();
+    assert.ok(inst.getActiveHost() === side, 'editor focus must select the BTW host');
+    assert.match(skin(main).textContent, /--capsule-fill:81\.0%/);
+    assert.match(skin(main).textContent, /--capsule-tint:#f59e0b/);
+    assert.ok(!main.shadowRoot.querySelector('canvas'));
+    assert.ok(side.shadowRoot.querySelector('canvas'));
+    assert.ok(!skin(side));
+
+    main.setAttribute('data-pulse-theme', 'light');
+    doc.documentElement.setAttribute('data-ag-cs-accent', 'iris');
+    win.__agPulseExternalBridge({ event: 'render', host: main, data: { speed: { context: { usedFraction: .72 } } } });
+    assert.match(skin(main).textContent, /--capsule-tint:#7c3aed/);
+    assert.match(skin(main).textContent, /--capsule-fill:72\.0%/);
+
+    doc.dispatchDocEvent({ type: 'pointerdown', target: main });
+    await inst.sync();
+    assert.ok(inst.getActiveHost() === main);
+    assert.ok(!skin(main));
+    assert.ok(main.shadowRoot.querySelector('canvas'));
+    assert.ok(skin(side));
+
+    doc.documentElement.setAttribute('data-ag-cs-telemetry', 'off');
+    await inst.sync();
+    assert.ok(!skin(side));
+    assert.ok(!main.shadowRoot.querySelector('canvas'));
+    assert.equal(win.getPendingRafCount(), 0);
+  } finally {
+    inst.destroy();
   }
 });
