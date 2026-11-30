@@ -401,7 +401,7 @@ storeDebounce = ST(() => { storeDebounce = null; if (!destroyed) onStoreChanged(
 return cachedSvc && cachedStore || (allowPartial && (cachedSvc || cachedStore)) ? { svc: cachedSvc, store: cachedStore } : null;
 };
 
-const getDisplayName = () => { const raw = String(ensureHooks(true)?.store?.getState()?.userStatus?.name || '').trim(); return raw ? raw.split(/\s+/)[0] || raw : ''; };
+const getDisplayName = () => String(ensureHooks(true)?.store?.getState()?.userStatus?.name || '').trim().split(/\s+/)[0];
 
 const resolveCascadeId = (inputBox) => {
 const cv = inputBox ? cl(inputBox, S_CV) : qs(D, S_CV);
@@ -569,6 +569,7 @@ if (!destroyed && isStudioHome() && dNow() - lastHomeStudioChannelReqAt >= 1000 
 };
 const baseCtlOpts = { isDestroyed: () => destroyed, isDarkTheme, motionReduced, getMinFrameGapMs, canMountRealCanvas, setAttrIfChanged, runGuardedMut };
 const mkCtl = (fn, opts, fb) => (isFn(fn) ? fn({ ...baseCtlOpts, ...opts }) : fb);
+let quotaEmail;
 const resolveHomeStudioCtl = () => {
 const uc = getUsageCore() || null;
 return resolveManagedCtl(getHomeStudioMod, 'createHomeStudioPanelController', homeStudioFallback, hsSt, disposeActiveHomeStudio, (s) => s.u === uc || (s.u && !uc), (s) => ({ usageCore: (s.u = uc), storageUsageCacheKey: STORAGE_USAGE_CACHE_KEY, getHomeLayout: () => cfg.homeLayout, getLang, uiText, getDisplayName, ensureHooks }));
@@ -1348,7 +1349,7 @@ if (!destroyed && dNow() - lastSettingsChannelReqAt >= 1000 && (qs(D, S_DLG) || 
     const mod = getPulseVialBridgeMod();
     if (destroyed || !isFn(mod?.mountPulseVialBridge) || getTelemetryMode() === 'off') { detachPulseBridge(); return; }
     if (!pulseBridgeInst || pulseBridgeModRef !== mod) { detachPulseBridge(); pulseBridgeModRef = mod; pulseBridgeInst = safe(() => mod.mountPulseVialBridge({ win: W, doc: D })) || null; }
-    else if (forceSync && isFn(pulseBridgeInst.sync)) safe(() => void pulseBridgeInst.sync());
+    else if (forceSync) safe(() => pulseBridgeInst.sync?.());
   };
 
   // FastDOM Sync Loop
@@ -1919,6 +1920,8 @@ if (hb) dirtyAddedRoots.add(el);
   }
 
   function onStoreChanged() {
+    const email = cachedStore?.getState()?.userStatus?.email;
+    if (email !== quotaEmail) { quotaEmail = email; hsSt.i?.clearQuota?.(W.__agPrismMetricsLast?.quotaContext); }
     if (qs(D, '.agy-home') && isStudioHome()) refUsage();
     if (D.hidden) { pendingHiddenFullSync = true; return; }
     const st = cachedStore?.getState?.();

@@ -2098,3 +2098,21 @@ test('Turkish (tr / tr-TR) 9th locale in pulse-vial-bridge: full 19-row coverage
     if (prevDoc !== undefined) globalThis.document = prevDoc;
   }
 });
+
+test('Vial clears cached quotas when a different account returns an empty snapshot', async () => {
+  const env = createPulseMockEnv();
+  let snap = { quotaContext: 'first', groups: [{ id: 'gemini' }] };
+  env.win.agPulseHost = { getMetrics: async () => ({ groups: [{ id: 'local-account' }] }) };
+  env.win.__agPrismMetricsBridge = { getMetrics: async () => snap };
+  const bridge = bridgeMod.mountPulseVialBridge({ win: env.win, doc: env.doc, autoPoll: false, allowMultiple: true });
+  try {
+    assert.equal((await bridge.sync()).quotaGroups, 1);
+    const cache = env.win.__agPrismMetricsLast;
+    assert.equal(cache.quotaContext, 'first');
+    cache.set('another-conversation', { snap });
+    snap = { quotaContext: 'second', groups: [] };
+    assert.equal((await bridge.sync()).quotaGroups, 0);
+    assert.equal(cache.has('another-conversation'), false);
+    assert.equal(cache.quotaContext, 'second');
+  } finally { bridge.destroy(); }
+});

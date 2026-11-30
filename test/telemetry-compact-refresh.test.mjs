@@ -91,10 +91,11 @@ test('U9 Backend: freshContext bypasses 4.5s store cache & 3.5s client peek gate
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-u9-store-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  let getUserStatusCalls = 0, listConvCalls = 0, peekCalls = 0, getTrajCalls = 0, compacted = false;
+  let getUserStatusCalls = 0, quotaSummaryCalls = 0, listConvCalls = 0, peekCalls = 0, getTrajCalls = 0, compacted = false;
   const store = new MetricsStore({
     dataDir: tmpDir,
     rendererRpc: async (method) => {
+      if (method === 'RetrieveUserQuotaSummary') quotaSummaryCalls++;
       if (method === 'GetUserStatus') {
         getUserStatusCalls++;
         return {
@@ -186,7 +187,8 @@ test('U9 Backend: freshContext bypasses 4.5s store cache & 3.5s client peek gate
   assert.ok(freshSnap.speed.context.usedFraction < 0.06);
   assert.equal(peekCalls, 1, 'should execute 1 lightweight PeekContextState');
   assert.equal(getTrajCalls, 2, 'should re-fetch trajectory immediately on compaction');
-  assert.equal(getUserStatusCalls, 1, 'freshContext must NEVER trigger quota force-refresh');
+  assert.equal(getUserStatusCalls, 3, 'Each snapshot probes the account before reusing quota');
+  assert.equal(quotaSummaryCalls, 1, 'The same account reuses its fresh quota');
   assert.equal(listConvCalls, initListCalls, 'freshContext must NEVER force listConversations');
 });
 
@@ -1020,4 +1022,33 @@ test('Telemetry { unchanged: true } broadcasts shared __agPrismMetricsLast snaps
   } finally {
     ctl.destroy();
   }
+});
+
+test('Switching accounts inside the TTL replaces weekly quota and keeps replay timestamps', async (t) => {
+  let email = 'first@example.test', remaining = 0.2, reads = 0;
+  const fetchedAt = Date.now() - 10_000;
+  const store = new MetricsStore({
+    async discover() { return { pid: 1 }; },
+    async call(method) {
+      if (method === 'GetUserStatus') return { userStatus: { email } };
+      assert.equal(method, 'RetrieveUserQuotaSummary');
+      reads++;
+      return { fetchedAt, response: { groups: [{ displayName: 'Gemini', buckets: [
+        { bucketId: 'weekly', window: 'weekly', remainingFraction: remaining },
+      ] }] } };
+    },
+  }, { background: null, transcripts: null });
+  t.after(() => store.dispose());
+  const snapshot = () => store.snapshot({ selectLatest: false });
+  const a = await snapshot();
+  assert.equal((await snapshot()).quotaContext, a.quotaContext);
+  assert.equal(reads, 1);
+  email = 'second@example.test';
+  remaining = 0.8;
+  const b = await snapshot();
+  assert.equal(reads, 2);
+  assert.equal(b.groups[0].windows.weekly.remaining, 0.8);
+  assert.notEqual(a.quotaContext, b.quotaContext);
+  assert.match(b.quotaContext, /^[a-f0-9]{64}$/);
+  assert.equal(b.quotaUpdatedAt, new Date(fetchedAt).toISOString());
 });
