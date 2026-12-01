@@ -2235,3 +2235,144 @@ test('PR #219 hardening: missing __agPrismCapsuleSkin fallback, shadowRoot/query
   assert.equal(host.shadowRoot.querySelector('style[data-pv-static="1"]'), null);
   assert.equal(tdEnv.doc.querySelector('style[data-pv-static="1"]'), null);
 });
+
+const otherConversation = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+function vialSnapshot(conversationId, usedTokens, sampledAt) {
+  return {
+    quotaContext: 'account',
+    speed: {
+      conversationId, latestTps: 72, ttftSeconds: 0.65,
+      context: { usedTokens, maxTokens: 512000, usedFraction: usedTokens / 512000, sampledAt },
+    },
+  };
+}
+
+test('a late 390.7k response, cache hit, or render cannot overwrite the 16K card', async t => {
+  const { win, doc, getPulseHost, cascadeWrap } = createPulseMockEnv();
+  getPulseHost().remove();
+  const footer = doc.createElement('div');
+  footer.className = 'agy-composer-footer flex items-center';
+  footer.appendChild(doc.createElement('div'));
+  footer.appendChild(doc.createElement('button'));
+  cascadeWrap.appendChild(footer);
+  const id = cascadeWrap.getAttribute('data-cascade-id');
+  const older = vialSnapshot(id, 390700, 1000);
+  const current = vialSnapshot(id, 16000, new Date(2000).toISOString());
+  let inlineSample = vialSnapshot(id, 10000, 500);
+  win.__agPrismMetricsCall = message => {
+    const request = JSON.parse(message);
+    win.__agPrismMetricsResolve(request.id, inlineSample);
+  };
+  const inlineController = require('../vendor/pulse-dashboard/inline-fallback.js')
+    .createTelemetryController({ window: win, document: doc });
+  t.after(() => inlineController.destroy());
+  inlineController.sync({ telemetryModule: 'on' });
+  await inlineController.refresh();
+  const host = inlineController.getPrimaryBar();
+  host.shadowRoot.getElementById('context-card').hidden = false;
+  let settle;
+  win.agPulseHost = { getMetrics: () => new Promise(resolve => { settle = resolve; }) };
+  const bridge = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false, allowMultiple: true });
+  t.after(() => bridge.destroy());
+  const pending = bridge.sync();
+  const header = host.shadowRoot.getElementById('context-tokens');
+  inlineSample = current;
+  await inlineController.refresh({ force: true });
+  const assertCard = () => {
+    assert.equal(header.textContent, '16K / 512K tok');
+    assert.equal(host.shadowRoot.querySelector('.pv-tl').children[1].textContent, '16k / 512k');
+    assert.equal(bridge.getDebugState().usedTokens, 16000);
+  };
+  settle(older);
+  await pending;
+  assertCard();
+  assert.equal(win.__agPrismMetricsLast.get(id).snap, current);
+  inlineSample = older;
+  await inlineController.refresh({ force: true });
+  assertCard();
+  assert.equal(win.__agPrismMetricsLast.get(id).snap, current);
+  win.agPulseHost.getMetrics = async () => older;
+  win.__agPrismMetricsLast = new Map([[id, { at: Date.now(), inc: true, snap: older }]]);
+  await bridge.sync(1);
+  assertCard();
+  win.__agPulseExternalBridge({ event: 'render', host, data: older });
+  assertCard();
+  const foreign = vialSnapshot(otherConversation, 390700, 3000);
+  win.__agPulseExternalBridge({ event: 'focus', host, data: foreign });
+  win.agPulseHost.getMetrics = async () => foreign;
+  await bridge.sync();
+  assertCard();
+  win.__agPrismMetricsLast.get(id).snap = foreign;
+  await bridge.sync(1);
+  assertCard();
+});
+
+test('URL conversation fallback is limited to a single bar, with pane DOM identity taking priority', async t => {
+  const { win, doc, getPulseHost, buildPulseStatusBar } = createPulseMockEnv({ cascadeId: null });
+  const main = getPulseHost();
+  win.location.pathname = '/c/' + otherConversation;
+  const calls = [];
+  win.agPulseHost = { getMetrics: async input => { calls.push(input.conversationId); return { quotaContext: 'account' }; } };
+  const bridge = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false, allowMultiple: true });
+  t.after(() => bridge.destroy());
+  await bridge.sync();
+  assert.equal(calls.at(-1), otherConversation);
+  const side = buildPulseStatusBar();
+  doc.body.appendChild(side);
+  bridge.setActiveHost(side);
+  await bridge.sync();
+  assert.equal(calls.at(-1), null);
+  const pane = doc.createElement('section');
+  pane.setAttribute('data-testid', 'conversation-view');
+  const marker = doc.createElement('div');
+  const id = '11111111-2222-4333-8444-555555555555';
+  marker.setAttribute('data-cascade-id', id);
+  doc.body.appendChild(pane);
+  pane.appendChild(marker);
+  pane.appendChild(side);
+  await bridge.sync();
+  assert.equal(calls.at(-1), id);
+  assert.equal(bridge.getActiveHost(), side);
+  assert.ok(main.isConnected);
+});
+
+test('switching panes resets tokens, speed and segment widths and invalidates the previous attachment', async t => {
+  const { win, doc, getPulseHost, buildPulseStatusBar, cascadeWrap } = createPulseMockEnv();
+  const main = getPulseHost();
+  const id = cascadeWrap.getAttribute('data-cascade-id');
+  const panel = doc.createElement('section');
+  panel.setAttribute('data-cascade-id', otherConversation);
+  doc.body.appendChild(panel);
+  const side = buildPulseStatusBar();
+  panel.appendChild(side);
+  let settle;
+  win.agPulseHost = { getMetrics: () => new Promise(resolve => { settle = resolve; }) };
+  const bridge = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false, allowMultiple: true });
+  t.after(() => bridge.destroy());
+  const pending = bridge.sync();
+  const old = vialSnapshot(id, 390700, 3000);
+  win.__agPulseExternalBridge({ event: 'render', host: main, data: old });
+  win.__agPulseExternalBridge({ event: 'focus', host: side, data: old });
+  const checkEmpty = host => {
+    const state = bridge.getDebugState();
+    assert.equal(bridge.getActiveHost(), host);
+    for (const field of ['usedTokens', 'tps', 'latestTps', 'ttftSeconds']) assert.equal(state[field], null, field);
+    assert.deepEqual(state.ratios, [0, 0, 0]);
+    const bar = host.shadowRoot.querySelector('.pv-bw');
+    assert.match(bar.querySelector('.pv-tl').children[0].textContent, /TTFT — · TPS —/);
+    assert.doesNotMatch(bar.querySelector('.pv-tl').children[1].textContent, /390.7k/);
+    for (const segment of bar.querySelectorAll('.pv-seg')) assert.equal(parseFloat(segment.style.width), 0);
+  };
+  checkEmpty(side);
+  win.__agPulseExternalBridge({ event: 'focus', host: main });
+  checkEmpty(main);
+  settle(old);
+  await pending;
+  checkEmpty(main);
+  const changed = bridge.sync();
+  cascadeWrap.setAttribute('data-cascade-id', otherConversation);
+  settle(old);
+  await changed;
+  checkEmpty(main);
+});

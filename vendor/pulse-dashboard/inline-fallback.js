@@ -141,6 +141,10 @@ const PD=new Map(),IF=new Map(),LM=new Map(),IS=new Map(),IH=new WeakMap(),ET=ne
 const rRK=w=>{const l=w?.location;return l?`${l.href||''}|${l.pathname||''}|${l.hash||''}`:'';};
 const eUC=w=>{const l=w?.location,m=(isStr(l?.pathname)&&l.pathname.match(URE))||(isStr(l?.href)&&l.href.match(URE));return m?m[1]:null;};
 const cTs=s=>{const v=s?.speed?.context?.sampledAt;if(isFin(v))return v;const t=Date.parse(v||'');return isFin(t)?t:NaN;};
+const snapshotFits=(cid,snap,previous)=>{
+const responseId=snap?.speed?.[CK];
+return (!responseId||responseId===cid)&&!(snap?.speed&&(cTs(snap)||0)<(cTs(previous)||0));
+};
 const pCS=(c,s)=>{
 if(!c||!s||typeof s!=='object')return;
 const p=SC.get(c);
@@ -277,6 +281,10 @@ mRes=(id,pl)=>{
 const it=PD.get(id);if(!it)return;
 cT(it.timer);PD.delete(id);
 const cache=gLm(),ctx=pl?.quotaContext;
+const previous=cache.get(it.cid||'')?.snap;
+if(!snapshotFits(it.cid,pl,previous?.quotaContext===ctx?previous:null)){
+it.onSettle?.();it.resolve(previous?.quotaContext===ctx&&snapshotFits(it.cid,previous,null)?previous:null);return;
+}
 if(ctx&&ctx!==cache.quotaContext){
 if(it.context!==cache.quotaContext){it.onSettle?.();it.resolve(eSn());return;}
 cache.clear();cache.quotaContext=ctx;
@@ -307,11 +315,11 @@ if(!lS||!it.cid||actIn()?.cid===it.cid)lS=sy;
 if(sy&&sy.connection!==LE)pLm(it.cid,sy,it.inc,pl?.sig,pl?.transport);
 }
 if((it.syncUi||uc)&&sy&&sy.connection!==LE&&sy.speed?.context&&IS.size>0){
-const d=gD(),ml=IS.size>1,nAt=String(sy.speed.context.sampledAt||'');
+const d=gD(),ml=IS.size>1;
 for(const ins of IS.values()){
 if(!iC(d,ins.host))continue;
-const lc=dCd(ins.host,ml),oAt=String(ins.snap?.speed?.context?.sampledAt||'');
-if((it.cid?(ins.cid===it.cid&&(!lc||lc===it.cid)):(!ml&&!ins.cid))&&ins.snap!==sy&&(ins.snap?.connection===LE||!oAt||!nAt||nAt>=oAt))apSn(ins,sy);
+const lc=dCd(ins.host,ml);
+if((it.cid?(ins.cid===it.cid&&lc===it.cid):(!ml&&!ins.cid))&&ins.snap!==sy)apSn(ins,sy);
 }
 }
 it.onSettle?.();it.resolve(sy);
@@ -492,13 +500,12 @@ const sLb=sr=>{
 if(!sr)return;const t=gStr(),ns=qA(sr,'[data-fb-i18n]')||[];
 for(let i=0;i<ns.length;i++){const k=gA(ns[i],'data-fb-i18n');if(k&&isStr(t[k])&&ns[i].textContent!==t[k])ns[i].textContent=t[k];}
 };
+const paneSnapshot=it=>it&&it.snapCid===it.cid?it.snap:null;
 const apSn=(it,sn)=>{
-if(!it?.sr||!it.host)return;
+if(!it?.sr||!it.host||!sn||!snapshotFits(it.cid,sn,paneSnapshot(it)))return;
 it.pAt=N0();
-if(sn&&typeof sn==='object'){
-it.snap=sn;if(it.cid)pCS(it.cid,sn);
+it.snap=sn;it.snapCid=it.cid;if(it.cid)pCS(it.cid,sn);
 const act=actIn();if(!lS||!act||act===it)lS=sn;
-}
 const sr=it.sr,fbEl=it.host,sp=sn?.speed||{},ctx=sp.context||{},gE=id=>sr.getElementById(id),sT=(id,v)=>{const e=gE(id),s=String(v);if(e&&e.textContent!==s)e.textContent=s;},wLvl=(e,r)=>{r<=.15?sA(e,DW,'2'):r<=.35?sA(e,DW,'1'):rA(e,DW);};
 const mT=ctx.maxTokens>0?ctx.maxTokens:512000,uf=isFin(ctx.usedFraction)?mx(0,mn(1,ctx.usedFraction)):.04,uT=isFin(ctx.usedTokens)?ctx.usedTokens:rd(uf*mT),pct=rd(uf*100);
 const model=ctx.model||sp.model||'Antigravity Model',tot=sp.taskUsage?.total?.totalTokens??sp.tokens?.totalTokens??sp.cache?.totalTokens??sp.totalTokens??0,hit=isFin(sp.cache?.hitRate)?sp.cache.hitRate:sp.cacheHitRate,subs=Number(sp.taskUsage?.subagents||0);
@@ -582,22 +589,21 @@ it.sCard.hidden=it.xCard.hidden=true;
 for(const c of aCh(it))sA(c,AE_A,'false');
 cd.hidden=false;if(b)sA(b,AE_A,'true');
 it.pinned=pn?cd:null;it.hoverOpen=!pn;fitC(it,cd);void rIn(it);
-emitB(gW(),{event:'card',host:it.host,open:true,data:it.snap||lS});
+emitB(gW(),{event:'card',host:it.host,open:true,[CK]:it.cid,data:paneSnapshot(it)});
 const rf=gW()?.requestAnimationFrame;isFn(rf)?rf(()=>fitC(it,cd)):stTm(()=>fitC(it,cd),0);
 if(pTm!==null)sPl();
 };
 const eDC=d=>{if(!dOff&&d&&isFn(d.addEventListener))dOff=on(d,'click',ev=>{for(const it of IS.values())if(ev?.target!==it.host&&!it.host.contains?.(ev?.target))clC(it,true);});};
-const iSR=(it,rC,rG,ml)=>{
+const iSR=(it,rC,rG)=>{
 if(IS.get(it.anc)!==it||!iC(gD(),it.host)||rG!==it.reqGen)return true;
-if(rC&&it.cid&&it.cid!==rC)return true;
-const lc=dCd(it.host,ml);return!!(rC&&lc&&lc!==rC);
+return it.cid!==rC||dCd(it.host,IS.size>1)!==rC;
 };
 const rIn=async it=>{
 const d=gD();if(!it||!d||!iC(d,it.host)||md==='off')return null;
 const ml=IS.size>1,cid=dCd(it.host,ml);
 if(cid!==it.cid){it.cid=cid;it.reqGen++;}
 const rg=it.reqGen,sn=await rSF(cid||`__inst_${rg}`,{[CK]:cid,force:false,[IK]:iCO(it)},it.host);
-if(!iSR(it,cid,rg,ml)&&!(sn&&sn===it.snap&&it.pAt&&N0()-it.pAt<30000))apSn(it,sn);
+if(!iSR(it,cid,rg)&&!(sn&&sn===it.snap&&it.pAt&&N0()-it.pAt<30000))apSn(it,sn);
 return sn;
 };
 
@@ -784,7 +790,7 @@ await Promise.all([...rBK.entries()].map(async([k,p])=>{sns.set(k,await p);}));
 let aS=null;const act=actIn();
 for(let i=0;i<pl.length;i++){
 const{it,rC,rG,key}=pl[i],sn=sns.get(key)||null;
-if(iSR(it,rC,rG,ml))continue;
+if(iSR(it,rC,rG))continue;
 if(!(sn&&sn===it.snap&&it.pAt&&N0()-it.pAt<30000))apSn(it,sn);
 if(it===act||(!act&&i===0))aS=sn;
 }
@@ -818,7 +824,7 @@ return null;
 const setActiveBar=t=>{
 const d=gD();if(!t){aH=null;return null;}
 const h=IH.has(t)?t:gBV(t);if(!h||!iC(d,h))return null;
-aH=h;emitB(gW(),{event:'focus',host:h,data:IH.get(h)?.snap||lS});return h;
+const it=IH.get(h);aH=h;emitB(gW(),{event:'focus',host:h,[CK]:it?.cid,data:paneSnapshot(it)});return h;
 };
 const getSnapshotForBar=x=>{
 if(!x)return actIn()?.snap||lS;
