@@ -2346,6 +2346,11 @@ test('switching panes resets tokens, speed and segment widths and invalidates th
   doc.body.appendChild(panel);
   const side = buildPulseStatusBar();
   panel.appendChild(side);
+  // These panes have no rendered metrics to hydrate on reattachment.
+  for (const host of [main, side]) {
+    for (const id of ['context-percent', 'tps', 'latest-rate', 'ttft']) host.shadowRoot.getElementById(id).textContent = '—';
+    host.shadowRoot.getElementById('context-fill').style.width = '';
+  }
   let settle;
   win.agPulseHost = { getMetrics: () => new Promise(resolve => { settle = resolve; }) };
   const bridge = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false, allowMultiple: true });
@@ -2375,4 +2380,168 @@ test('switching panes resets tokens, speed and segment widths and invalidates th
   settle(old);
   await changed;
   checkEmpty(main);
+});
+
+function setupSnapshotPanes(t, { id = null, split = false } = {}) {
+  const { win, doc, cascadeWrap, getPulseHost } = createPulseMockEnv({ cascadeId: id });
+  getPulseHost().remove();
+  win.location.pathname = '/';
+  cascadeWrap.setAttribute('data-testid', 'conversation-view');
+  const panes = [cascadeWrap];
+  if (split) {
+    const side = doc.createElement('section');
+    side.setAttribute('data-testid', 'side-question-panel');
+    doc.body.appendChild(side);
+    panes.push(side);
+  }
+  for (const pane of panes) {
+    const footer = doc.createElement('div');
+    footer.className = 'agy-composer-footer flex items-center';
+    pane.appendChild(footer);
+  }
+  const inline = require('../vendor/pulse-dashboard/inline-fallback.js')
+    .createTelemetryController({ window: win, document: doc });
+  win.__agPrismTelemetry = inline;
+  inline.sync({ telemetryModule: 'on' });
+  t.after(() => inline.destroy());
+  const mount = () => {
+    const bridge = bridgeMod.mountPulseVialBridge({ win, doc, autoPoll: false, allowMultiple: true });
+    t.after(() => bridge.destroy());
+    return bridge;
+  };
+  return { win, inline, mount, panes, bars: inline.getBars() };
+}
+
+test('an unresolved single pane accepts a tagged latest response and hydrates the vial before polling settles', async t => {
+  const { win, inline, mount, panes: [pane], bars: [host] } = setupSnapshotPanes(t);
+  await inline.refresh();
+  assert.equal(inline.getSnapshotForBar(host).connection, 'local-estimate');
+  const tagged = vialSnapshot(otherConversation, 17432, 1000);
+  const requests = [];
+  win.__agPrismMetricsCall = message => {
+    const { id, input } = JSON.parse(message);
+    requests.push(input);
+    win.__agPrismMetricsResolve(id, tagged);
+  };
+  await inline.refresh();
+  assert.equal(requests[0].conversationId, null);
+  assert.equal(requests[0].selectLatest, true);
+  assert.equal(inline.getSnapshotForBar(host), tagged);
+  let finish;
+  win.agPulseHost = { getMetrics(input) {
+    requests.push(input);
+    return new Promise(resolve => { finish = resolve; });
+  } };
+  const bridge = mount();
+  assert.equal(bridge.getDebugState().usedTokens, 17432);
+  assert.equal(requests.at(-1).selectLatest, true);
+  finish(vialSnapshot(otherConversation, 18000, 2000));
+  assert.equal((await bridge.sync()).usedTokens, 18000);
+  pane.setAttribute('data-cascade-id', '11111111-2222-4333-8444-555555555555');
+  await inline.refresh({ force: true });
+  assert.notEqual(inline.getSnapshotForBar(host)?.speed?.conversationId, otherConversation);
+  assert.notEqual(bridge.getDebugState().usedTokens, 18000);
+});
+
+test('timed snapshots reject older timestamps and accept untimed or invalid timestamps in both renderers', async t => {
+  const { win, inline, mount, bars: [host] } = setupSnapshotPanes(t, { id: otherConversation });
+  await inline.refresh();
+  let snap;
+  win.__agPrismMetricsCall = message => win.__agPrismMetricsResolve(JSON.parse(message).id, snap);
+  const bridge = mount();
+  await bridge.sync();
+  for (const [stamp, tokens, expected] of [
+    [new Date(2000).toISOString(), 16000, 16000],
+    [1000, 390700, 16000],
+    [undefined, 18000, 18000],
+    [2500, 19000, 19000],
+    ['invalid', 20000, 20000],
+  ]) {
+    snap = vialSnapshot(otherConversation, tokens, stamp);
+    win.__agPulseExternalBridge({ event: 'render', host, data: snap });
+    assert.equal(bridge.getDebugState().usedTokens, expected);
+    await inline.refresh({ force: true });
+    assert.equal(inline.getSnapshotForBar(host).speed.context.usedTokens, expected);
+  }
+});
+
+test('a temporarily absent DOM conversation ID preserves host-bound renders and pending polls', async t => {
+  const { win, inline, mount, panes: [pane], bars: [host] } = setupSnapshotPanes(t, { id: otherConversation });
+  await inline.refresh();
+  const bridge = mount();
+  await bridge.sync();
+  let request, finish;
+  win.__agPrismMetricsCall = message => { request = JSON.parse(message); };
+  win.agPulseHost = { getMetrics: () => new Promise(resolve => { finish = resolve; }) };
+  const pendingInline = inline.refresh({ force: true });
+  const pendingBridge = bridge.sync();
+  pane.removeAttribute('data-cascade-id');
+  const update = (tokens, time) => vialSnapshot(otherConversation, tokens, time);
+  win.__agPulseExternalBridge({ event: 'render', host, conversationId: otherConversation, data: update(16000, 1000) });
+  assert.equal(bridge.getDebugState().usedTokens, 16000);
+  win.__agPrismMetricsResolve(request.id, update(17000, 2000));
+  await pendingInline;
+  assert.equal(inline.getSnapshotForBar(host).speed.context.usedTokens, 17000);
+  finish(update(18000, 3000));
+  assert.equal((await pendingBridge).usedTokens, 18000);
+  pane.setAttribute('data-cascade-id', otherConversation);
+  win.__agPulseExternalBridge({ event: 'focus', host, conversationId: null, data: update(19000, 4000) });
+  assert.equal(bridge.getDebugState().usedTokens, 19000);
+});
+
+test('unresolved main and BTW panes keep separate requests, signatures, quotas and host-bound updates', async t => {
+  const { win, inline, mount, bars: [main, side] } = setupSnapshotPanes(t, { split: true });
+  await inline.refresh();
+  const requests = [];
+  win.__agPrismMetricsCall = message => requests.push(JSON.parse(message));
+  const poll = inline.refresh();
+  assert.equal(requests.length, 2);
+  const sample = (tokens, sig, quota) => ({
+    ...vialSnapshot(null, tokens, 1000), sig,
+    groups: [{ id: 'gemini', windows: { '5h': { remaining: quota } } }],
+  });
+  const mainSnap = sample(12000, 'main', .8);
+  const sideSnap = sample(21000, 'side', .3);
+  for (const { input } of requests) {
+    assert.equal(input.conversationId, null);
+    assert.equal(input.selectLatest, false);
+  }
+  win.__agPrismMetricsResolve(requests[1].id, sideSnap);
+  win.__agPrismMetricsResolve(requests[0].id, mainSnap);
+  await poll;
+  assert.equal(inline.getSnapshotForBar(main), mainSnap);
+  assert.equal(inline.getSnapshotForBar(side), sideSnap);
+  assert.equal(side.shadowRoot.getElementById('five-balance').textContent, '30%');
+
+  const bridge = mount();
+  const mainRequest = requests.at(-1);
+  inline.setActiveBar(side);
+  assert.equal(bridge.getDebugState().usedTokens, 21000);
+  const pending = bridge.sync();
+  const sideRequest = requests.at(-1);
+  assert.equal(mainRequest.input.lastSig, 'main');
+  assert.equal(sideRequest.input.lastSig, 'side');
+  assert.equal(sideRequest.input.selectLatest, false);
+  const next = sample(22500, 'side-next', .2);
+  win.__agPrismMetricsResolve(sideRequest.id, next);
+  win.__agPrismMetricsResolve(mainRequest.id, mainSnap);
+  assert.equal((await pending).usedTokens, 22500);
+  assert.equal(bridge.getActiveHost(), side);
+  assert.equal(inline.getSnapshotForBar(main), mainSnap);
+  assert.equal(inline.getSnapshotForBar(side), next);
+
+  const quotaPoll = bridge.sync();
+  const quotaRequest = requests.at(-1);
+  assert.equal(quotaRequest.input.selectLatest, false);
+  win.__agPrismMetricsResolve(quotaRequest.id, { ...next, speed: null, groups: mainSnap.groups });
+  assert.equal((await quotaPoll).usedTokens, 22500);
+  assert.equal(side.shadowRoot.getElementById('five-balance').textContent, '80%');
+  assert.equal(inline.getSnapshotForBar(main), mainSnap);
+
+  const fresh = inline.refresh({ freshContext: true });
+  const [freshMain, freshSide] = requests.slice(-2);
+  assert.notEqual(freshMain.id, freshSide.id);
+  win.__agPrismMetricsResolve(freshMain.id, mainSnap);
+  win.__agPrismMetricsResolve(freshSide.id, next);
+  await fresh;
 });
